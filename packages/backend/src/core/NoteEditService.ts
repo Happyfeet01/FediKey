@@ -186,7 +186,9 @@ export class NoteEditService {
 		const profiles = mentionedUsers.length > 0
 			? await this.userProfilesRepository.findBy({ userId: In(mentionedUsers.map(u => u.id)) })
 			: [];
+		// An edit cannot expand the audience of a direct note through a mention.
 		const mentionedRemoteUsers = JSON.stringify(mentionedUsers
+			.filter(u => oldNote.visibility !== 'specified' || oldNote.visibleUserIds.includes(u.id))
 			.filter((u): u is MiRemoteUser => this.userEntityService.isRemoteUser(u) && u.uri != null)
 			.map(u => {
 				const profile = profiles.find(p => p.userId === u.id);
@@ -331,7 +333,7 @@ export class NoteEditService {
 			const activity = await this.apRendererService.renderNoteOrRenoteActivity(edited, user);
 			const deliverManager = this.apDeliverManagerService.createDeliverManager(user, activity);
 
-			const recipientIds = new Set<string>([
+			const recipientIds = new Set<string>(edited.visibility === 'specified' ? edited.visibleUserIds : [
 				// Notify both newly mentioned users and users removed by this edit so
 				// remote copies do not get stuck on the previous revision.
 				...oldNote.mentions,

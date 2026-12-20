@@ -318,6 +318,30 @@ describe('Note editing', () => {
 		assert.strictEqual(versions.body[0].text, 'quote before edit');
 	});
 
+	test('keeps specified history limited to the original recipients after a new mention', async () => {
+		const carol = await signup({ username: 'note_edit_carol' });
+		const original = await post(alice, {
+			text: 'direct message',
+			visibility: 'specified',
+			visibleUserIds: [bob.id],
+		});
+		const edited = await api('notes/edit', {
+			editId: original.id,
+			text: 'direct message edited @note_edit_carol',
+		}, alice);
+		assert.strictEqual(edited.status, 200);
+		const saved = await Notes.findOneByOrFail({ id: original.id });
+		assert.deepStrictEqual(saved.visibleUserIds, [bob.id]);
+		assert.ok(saved.mentions.includes(carol.id));
+
+		const allowed = await api('notes/versions', { noteId: original.id }, bob);
+		assert.strictEqual(allowed.status, 200);
+		assert.strictEqual(allowed.body[0].text, 'direct message');
+		const denied = await api('notes/versions', { noteId: original.id }, carol);
+		assert.strictEqual(denied.status, 400);
+		assert.strictEqual(castAsError(denied.body as any).error.code, 'NO_SUCH_NOTE');
+	});
+
 	test('does not expose edit history for an invisible note', async () => {
 		const original = await post(alice, {
 			text: 'followers only',
