@@ -10,6 +10,7 @@
 import * as fs from 'node:fs';
 import { load as loadYaml } from 'js-yaml';
 import { languages, primaries } from './const.js';
+import { fedikeyFallbacks } from './fedikey-fallbacks.js';
 import type { Locale } from './autogen/locale.js';
 import type { ILocale, ParameterizedString } from './types.js';
 
@@ -67,6 +68,9 @@ function build(): Record<Language, Locale> {
 	}, {} as Locales);
 
 	removeEmpty(locales);
+	for (const key of ['de-DE', 'en-US'] as const) {
+		locales[key] = merge<ILocale>(fedikeyFallbacks[key], locales[key]);
+	}
 
 	return Object.entries(locales).reduce<Record<Language, Locale>>((a, [k, v]) => {
 		const lang = k.split('-')[0];

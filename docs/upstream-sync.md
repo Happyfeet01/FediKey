@@ -4,7 +4,7 @@
 - Übernommen wurde die Differenz von `dd7b4905d715d2587fa2f2cb6a88ecac8878ef0d` bis [Misskey 2026.12.0](https://github.com/misskey-dev/misskey/releases/tag/2026.12.0) (`94c43586fb2e84f3ff5561a4e0f8e6cda4beac5b`), einschließlich `2026.11.1`. Für den nächsten Abgleich diesen Quellstand verwenden. Der Commit hat ausschließlich einen FediKey-Elterncommit.
 - In `ApNoteService` bleiben der eigene Bearbeitungsdienst und die neue Sichtbarkeitsprüfung aktiv. Die Adressierung bearbeiteter Notizen folgt der Notiz. Bei `specified` bleibt der zuvor festgelegte Empfängerkreis erhalten.
 - Die E2E-Fälle für sensible Profilmedien und die neuen Prüfungen der Profildaten bleiben gemeinsam erhalten. Das Backend nutzt weiter `@node-rs/argon2`. Das Lockfile wurde mit pnpm 12.24.0 neu aufgelöst.
-- Wie beim letzten Abgleich bleiben alle Übersetzungsdateien außer `ja-JP.yml` auf dem Stand des Forks. Das schließt die Konfliktdatei `id-ID.yml` ein. Für fehlende Texte greift die japanische Standardsprache.
+- Wie beim letzten Abgleich bleiben alle Übersetzungsdateien außer `ja-JP.yml` auf dem Stand des Forks. Das schließt die Konfliktdatei `id-ID.yml` ein. Für die acht neuen Schlüssel liefert FediKey deutsche und englische Ersatztexte. Übersetzungen aus Crowdin haben Vorrang.
 - Bestehende Migrationen bleiben unverändert. [Upgrade-Hinweise und Prüfpunkte](releases/2026.12.0.md).
 
 # Archiv: Misskey-Upstream-Abgleich 2026.11.0
