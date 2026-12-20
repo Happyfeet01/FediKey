@@ -10,12 +10,14 @@ import { CoreModule } from '@/core/CoreModule.js';
 import { GlobalModule } from '@/GlobalModule.js';
 import { NoteEditService } from '@/core/NoteEditService.js';
 import { ApNoteService } from '@/core/activitypub/models/ApNoteService.js';
+import { ApRendererService } from '@/core/activitypub/ApRendererService.js';
 import type { Resolver } from '@/core/activitypub/ApResolverService.js';
 import type { IPost } from '@/core/activitypub/type.js';
 import { MiNote } from '@/models/Note.js';
-import type { MiRemoteUser } from '@/models/User.js';
+import type { MiLocalUser, MiRemoteUser } from '@/models/User.js';
 
 describe('ApNoteService remote edits', () => {
+	let renderer: ApRendererService;
 	let apNoteService: ApNoteService;
 	let noteEditService: NoteEditService;
 
@@ -23,8 +25,24 @@ describe('ApNoteService remote edits', () => {
 		const app = await Test.createTestingModule({
 			imports: [GlobalModule, CoreModule],
 		}).compile();
+		renderer = app.get(ApRendererService);
 		apNoteService = app.get(ApNoteService);
 		noteEditService = app.get(NoteEditService);
+	});
+
+	test('addresses the Update to the same audience as the edited note', async () => {
+		const to = ['https://remote.example/users/bob'];
+		const cc: string[] = [];
+		const note = new MiNote({ id: 'local-note', text: 'edited', visibility: 'specified', updatedAt: new Date() });
+		const render = vi.spyOn(renderer, 'renderNote').mockResolvedValue({ type: 'Note', to, cc });
+		try {
+			const activity = await renderer.renderNoteOrRenoteActivity(note, { id: 'alice', host: null } as MiLocalUser);
+			assert.strictEqual(activity?.type, 'Update');
+			assert.deepStrictEqual(activity?.to, to);
+			assert.deepStrictEqual(activity?.cc, cc);
+		} finally {
+			render.mockRestore();
+		}
 	});
 
 	test.each(['quoteUrl', '_misskey_quote'] as const)('preserves hashtags and removes the inline quote fallback for %s', async (quoteField) => {
