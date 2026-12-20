@@ -20,7 +20,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 		<template #preview>
 			<canvas ref="canvasEl" :class="$style.previewCanvas" @pointerdown.prevent.stop="onImagePointerdown"></canvas>
 			<div :class="$style.previewContainer">
-				<div class="_acrylic" :class="$style.previewTitle">{{ i18n.ts.preview }}</div>
+				<div class="_acrylic" :class="$style.previewTitle">{{ i18n.ts.preview }}<span v-if="outputSize"> · {{ outputSize.width }} × {{ outputSize.height }} px</span></div>
 				<div class="_acrylic" :class="$style.editControls">
 					<button class="_button" :class="[$style.previewControlsButton, penMode != null ? $style.active : null]" @click="showPenMenu"><i class="ti ti-pencil"></i></button>
 				</div>
@@ -53,6 +53,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 import { ref, useTemplateRef, watch, onMounted, onUnmounted, reactive, nextTick } from 'vue';
 import type { ImageEffectorLayer } from '@/utility/image-effector/ImageEffector.js';
 import { i18n } from '@/i18n.js';
+import { exportPng, fitImage, loadEditorImage, PREVIEW_MAX_SIDE } from '@/utility/upload-image.js';
 import { ImageEffector } from '@/utility/image-effector/ImageEffector.js';
 import MkModalWindow from '@/components/MkModalWindow.vue';
 import MkPreviewWithControls from '@/components/MkPreviewWithControls.vue';
@@ -64,6 +65,7 @@ import { genId } from '@/utility/id.js';
 
 const props = defineProps<{
 	image: File;
+	maxSide: number | null;
 }>();
 
 const emit = defineEmits<{
@@ -92,8 +94,10 @@ const layers = reactive<ImageEffectorLayer[]>([]);
 const enabled = ref(true);
 
 function renderPreview() {
-	if (renderer == null) return;
-	renderer.render(enabled.value ? layers : []);
+	if (renderer == null || saving) return;
+	renderer.render(enabled.value ? layers : []).catch(err => {
+		console.error('Failed to preview image effects', err);
+	});
 }
 
 watch(layers, () => {
@@ -149,7 +153,8 @@ function onLayerDelete(layer: ImageEffectorLayer) {
 const canvasEl = useTemplateRef('canvasEl');
 
 let renderer: ImageEffector | null = null;
-let imageBitmap: ImageBitmap | null = null;
+const outputSize = ref<{ width: number; height: number } | null>(null);
+let saving = false;
 
 onMounted(async () => {
 	if (canvasEl.value == null) return;
@@ -159,25 +164,20 @@ onMounted(async () => {
 	await nextTick(); // waitingがレンダリングされるまで待つ
 
 	try {
-		imageBitmap = await window.createImageBitmap(props.image);
-
-		const MAX_W = 1000;
-		const MAX_H = 1000;
-		let w = imageBitmap.width;
-		let h = imageBitmap.height;
-
-		if (w > MAX_W || h > MAX_H) {
-			const scale = Math.min(MAX_W / w, MAX_H / h);
-			w = Math.floor(w * scale);
-			h = Math.floor(h * scale);
+		const image = await loadEditorImage(props.image, props.maxSide);
+		try {
+			if (canvasEl.value == null) return;
+			outputSize.value = { width: image.width, height: image.height };
+			const preview = fitImage(image.width, image.height, PREVIEW_MAX_SIDE);
+			renderer = new ImageEffector({
+				canvas: canvasEl.value,
+				renderWidth: preview.width,
+				renderHeight: preview.height,
+				image,
+			});
+		} finally {
+			image.close();
 		}
-
-		renderer = new ImageEffector({
-			canvas: canvasEl.value,
-			renderWidth: w,
-			renderHeight: h,
-			image: imageBitmap,
-		});
 
 		await renderer.render(layers);
 	} catch (err) {
@@ -186,39 +186,48 @@ onMounted(async () => {
 			type: 'error',
 			text: i18n.ts._imageEffector.failedToLoadImage,
 		});
-	}
-
-	closeWaiting();
-});
-
-onUnmounted(() => {
-	if (renderer != null) {
-		renderer.destroy();
-		renderer = null;
-	}
-	if (imageBitmap != null) {
-		imageBitmap.close();
-		imageBitmap = null;
+	} finally {
+		closeWaiting();
 	}
 });
+
+function disposeRenderer() {
+	renderer?.destroy();
+	renderer = null;
+}
+
+onUnmounted(disposeRenderer);
 
 async function save() {
-	if (layers.length === 0 || renderer == null || imageBitmap == null || canvasEl.value == null) {
+	if (saving) return;
+	if (layers.length === 0 || renderer == null || outputSize.value == null || canvasEl.value == null) {
 		cancel();
 		return;
 	}
 
+	saving = true;
 	const closeWaiting = os.waiting();
-
-	await nextTick(); // waitingがレンダリングされるまで待つ
-
-	renderer.changeResolution(imageBitmap.width, imageBitmap.height); // 本番レンダリングのためオリジナル画質に戻す
-	await renderer.render(layers); // toBlobの直前にレンダリングしないと何故か壊れる
-	canvasEl.value.toBlob((blob) => {
-		emit('ok', new File([blob!], `image-${Date.now()}.png`, { type: 'image/png' }));
+	const canvas = canvasEl.value;
+	const preview = { width: canvas.width, height: canvas.height };
+	try {
+		await nextTick();
+		if (renderer == null) return;
+		renderer.changeResolution(outputSize.value.width, outputSize.value.height);
+		await renderer.render(layers);
+		const blob = await exportPng(canvas);
+		if (renderer == null) return;
+		disposeRenderer();
+		emit('ok', new File([blob], `image-${Date.now()}.png`, { type: 'image/png' }));
 		dialog.value?.close();
+	} catch (err) {
+		console.error('Failed to export image effects', err);
+		os.alert({ type: 'error', title: i18n.ts._imageEffector.title, text: i18n.ts.somethingHappened });
+		renderer?.changeResolution(preview.width, preview.height);
+	} finally {
+		saving = false;
 		closeWaiting();
-	}, 'image/png');
+		renderPreview();
+	}
 }
 
 const penMode = ref<'fill' | 'blur' | 'pixelate' | null>(null);
@@ -243,12 +252,12 @@ function showPenMenu(ev: PointerEvent) {
 }
 
 function onImagePointerdown(ev: PointerEvent) {
-	if (canvasEl.value == null || imageBitmap == null || penMode.value == null) return;
+	if (canvasEl.value == null || outputSize.value == null || penMode.value == null) return;
 
 	const AW = canvasEl.value.clientWidth;
 	const AH = canvasEl.value.clientHeight;
-	const BW = imageBitmap.width;
-	const BH = imageBitmap.height;
+	const BW = outputSize.value.width;
+	const BH = outputSize.value.height;
 
 	let xOffset = 0;
 	let yOffset = 0;

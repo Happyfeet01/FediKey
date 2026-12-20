@@ -9,7 +9,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 		v-for="displayItem in displayItems"
 		:key="displayItem.item.id"
 		v-panel
-		:class="[$style.item, { [$style.itemWaiting]: displayItem.item.preprocessing, [$style.itemCompleted]: displayItem.item.uploaded, [$style.itemFailed]: displayItem.item.uploadFailed }]"
+		:class="[$style.item, { [$style.itemWaiting]: displayItem.item.preprocessing, [$style.itemCompleted]: displayItem.item.uploaded, [$style.itemFailed]: displayItem.item.uploadFailed || displayItem.item.imageProcessingFailed }]"
 		:style="{
 			'--p': displayItem.item.progress != null ? `${displayItem.item.progress.value / displayItem.item.progress.max * 100}%` : '0%',
 			'--pp': displayItem.item.preprocessProgress != null ? `${displayItem.item.preprocessProgress * 100}%` : '100%',
@@ -41,7 +41,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 			<div :class="$style.itemIconWrapper">
 				<MkSystemIcon v-if="displayItem.item.uploading" :class="$style.itemIcon" type="waiting"/>
 				<MkSystemIcon v-else-if="displayItem.item.uploaded" :class="$style.itemIcon" type="success"/>
-				<MkSystemIcon v-else-if="displayItem.item.uploadFailed" :class="$style.itemIcon" type="error"/>
+				<MkSystemIcon v-else-if="displayItem.item.uploadFailed || displayItem.item.imageProcessingFailed" :class="$style.itemIcon" type="error"/>
 			</div>
 		</div>
 	</div>

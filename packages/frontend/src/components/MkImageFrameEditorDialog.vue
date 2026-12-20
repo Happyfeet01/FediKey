@@ -162,6 +162,7 @@ import ExifReader from 'exifreader';
 import { throttle } from 'throttle-debounce';
 import MkPreviewWithControls from './MkPreviewWithControls.vue';
 import type { ImageFrameParams, ImageFramePreset } from '@/utility/image-frame-renderer/ImageFrameRenderer.js';
+import { loadEditorImage, PREVIEW_MAX_SIDE } from '@/utility/upload-image.js';
 import { ImageFrameRenderer } from '@/utility/image-frame-renderer/ImageFrameRenderer.js';
 import { i18n } from '@/i18n.js';
 import MkModalWindow from '@/components/MkModalWindow.vue';
@@ -242,7 +243,9 @@ async function cancel() {
 
 const updateThrottled = throttle(50, () => {
 	if (renderer != null) {
-		renderer.render(params);
+		renderer.render(params).catch(err => {
+			console.error('Failed to preview image frame', err);
+		});
 	}
 });
 
@@ -289,7 +292,6 @@ async function choiceImage() {
 }
 
 let renderer: ImageFrameRenderer | null = null;
-let imageBitmap: ImageBitmap | null = null;
 
 async function initRenderer() {
 	if (canvasEl.value == null) return;
@@ -313,18 +315,21 @@ async function initRenderer() {
 			renderAsPreview: true,
 		});
 	} else if (imageFile != null) {
-		imageBitmap = await window.createImageBitmap(imageFile);
-
 		const exif = ExifReader.load(await imageFile.arrayBuffer());
-
-		renderer = new ImageFrameRenderer({
-			canvas: canvasEl.value,
-			image: imageBitmap,
-			exif: exif,
-			caption: props.imageCaption ?? null,
-			filename: props.imageFilename ?? null,
-			renderAsPreview: true,
-		});
+		const image = await loadEditorImage(imageFile, PREVIEW_MAX_SIDE);
+		try {
+			if (canvasEl.value == null) return;
+			renderer = new ImageFrameRenderer({
+				canvas: canvasEl.value,
+				image,
+				exif,
+				caption: props.imageCaption ?? null,
+				filename: props.imageFilename ?? null,
+				renderAsPreview: true,
+			});
+		} finally {
+			image.close();
+		}
 	}
 
 	await renderer!.render(params);
@@ -352,23 +357,27 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+	updateThrottled.cancel();
 	if (renderer != null) {
 		renderer.destroy();
 		renderer = null;
 	}
-	if (imageBitmap != null) {
-		imageBitmap.close();
-		imageBitmap = null;
-	}
 });
 
+let saving = false;
+
 async function save() {
+	if (saving) return;
+	saving = true;
 	if (props.presetEditMode) {
 		const { canceled, result: name } = await os.inputText({
 			title: i18n.ts.name,
 			default: preset.name,
 		});
-		if (canceled) return;
+		if (canceled) {
+			saving = false;
+			return;
+		}
 
 		preset.name = name || '';
 
