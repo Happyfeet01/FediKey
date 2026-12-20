@@ -4,47 +4,52 @@
  */
 
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 import type { StorybookConfig } from '@storybook/vue3-vite';
-import { type Plugin, mergeConfig } from 'vite';
+import { mergeConfig } from 'vite';
 import turbosnap from 'vite-plugin-turbosnap';
 
 const require = createRequire(import.meta.url);
-const _dirname = fileURLToPath(new URL('.', import.meta.url));
 
 const config = {
 	stories: ['../src/**/*.mdx', '../src/**/*.stories.@(js|jsx|ts|tsx)'],
 	staticDirs: [{ from: '../assets', to: '/client-assets' }],
 	addons: [
-		getAbsolutePath('@storybook/addon-essentials'),
-		getAbsolutePath('@storybook/addon-interactions'),
+		getAbsolutePath('@storybook/addon-docs'),
 		getAbsolutePath('@storybook/addon-links'),
-		getAbsolutePath('@storybook/addon-storysource'),
-		getAbsolutePath('@storybook/addon-mdx-gfm'),
-		resolve(_dirname, '../node_modules/storybook-addon-misskey-theme'),
 	],
 	framework: {
 		name: getAbsolutePath('@storybook/vue3-vite') as '@storybook/vue3-vite',
 		options: {},
 	},
-	docs: {
-		autodocs: 'tag',
-	},
 	core: {
 		disableTelemetry: true,
 	},
 	async viteFinal(config) {
-		const replacePluginForIsChromatic = config.plugins?.findIndex((plugin: Plugin) => plugin && plugin.name === 'replace') ?? -1;
-		if (~replacePluginForIsChromatic) {
-			config.plugins?.splice(replacePluginForIsChromatic, 1);
-		}
+		config.plugins = (config.plugins ?? []).filter(plugin =>
+			!plugin || typeof plugin !== 'object' || !('name' in plugin) ||
+			(plugin.name !== 'replace' && plugin.name !== 'createSearchIndex'),
+		);
 
-		//pluginsからcreateSearchIndexを削除、複数あるかもしれないので全て削除
-		config.plugins = config.plugins?.filter((plugin: Plugin) => plugin && plugin.name !== 'createSearchIndex') ?? [];
-
+		config.build = { ...config.build, target: ['chrome108', 'firefox109', 'safari16'] };
 		return mergeConfig(config, {
+			// Use the generated Storybook locale before resolving the general @@/ alias.
+			resolve: {
+				alias: [
+					{ find: '@@/js/locale.js', replacement: join(import.meta.dirname, 'locale.ts') },
+					{ find: '@/utility/idb-proxy.js', replacement: join(import.meta.dirname, 'preview-storage.ts') },
+				],
+			},
 			plugins: [
+				{
+					name: 'storybook-empty-emoji-cache',
+					transform(code: string, id: string) {
+						// The production cache read creates an async import cycle in the preview.
+						if (!id.endsWith('/src/custom-emojis.ts')) return null;
+						return code.replace(/await get\(['"]emojis['"]\)/, '[]');
+					},
+					enforce: 'pre',
+				},
 				{
 					// XXX: https://github.com/IanVS/vite-plugin-turbosnap/issues/8
 					...(turbosnap as any as typeof turbosnap['default'])({
@@ -53,13 +58,6 @@ const config = {
 					name: 'fake-turbosnap',
 				},
 			],
-			build: {
-				target: [
-					'chrome108',
-					'firefox109',
-					'safari16',
-				],
-			},
 		});
 	},
 } satisfies StorybookConfig;
