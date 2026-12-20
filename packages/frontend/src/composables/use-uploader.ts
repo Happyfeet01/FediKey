@@ -12,6 +12,7 @@ import type { MenuItem } from '@/types/menu.js';
 import type { WatermarkLayers, WatermarkPreset } from '@/utility/watermark/WatermarkRenderer.js';
 import type { ImageFrameParams, ImageFramePreset } from '@/utility/image-frame-renderer/ImageFrameRenderer.js';
 import type { Content } from '@/components/MkLightbox.item.vue';
+import { loadEditorImage, renderUploadImage } from '@/utility/upload-image.js';
 import { genId } from '@/utility/id.js';
 import { i18n } from '@/i18n.js';
 import { prefer } from '@/preferences.js';
@@ -67,6 +68,7 @@ export type UploaderItem = {
 	progress: { max: number; value: number } | null;
 	thumbnail: string | null;
 	preprocessing: boolean;
+	imageProcessingFailed?: boolean;
 	preprocessProgress: number | null;
 	uploading: boolean;
 	uploaded: Misskey.entities.DriveFile | null;
@@ -316,6 +318,7 @@ export function useUploader(options: {
 					text: i18n.ts._imageEffector.title,
 					action: async () => {
 						const { dispose } = await os.popupAsyncWithDialog(import('@/components/MkImageEffectorDialog.vue').then(x => x.default), {
+							maxSide: getCompressionSettings(item.compressionLevel)?.maxWidth ?? null,
 							image: item.file,
 						}, {
 							ok: (file) => {
@@ -520,8 +523,12 @@ export function useUploader(options: {
 				type: 'divider',
 			}, {
 				icon: 'ti ti-upload',
-				text: i18n.ts.upload,
+				text: item.imageProcessingFailed ? i18n.ts.retry : i18n.ts.upload,
 				action: () => {
+					if (item.imageProcessingFailed) {
+						preprocess(item);
+						return;
+					}
 					uploadOne(item);
 				},
 			}, {
@@ -564,6 +571,7 @@ export function useUploader(options: {
 	}
 
 	async function uploadOne(item: UploaderItem): Promise<void> {
+		if (item.preprocessing || item.imageProcessingFailed) return;
 		item.uploadFailed = false;
 		item.uploading = true;
 
@@ -645,12 +653,14 @@ export function useUploader(options: {
 		item.preprocessProgress = null;
 
 		if (IMAGE_PREPROCESS_NEEDED_TYPES.includes(item.file.type)) {
+			item.imageProcessingFailed = false;
 			try {
 				await preprocessForImage(item);
 			} catch (err) {
 				console.error('Failed to preprocess image', err);
-
-			// nop
+				// Never silently upload the original or a stale edit on export failure.
+				item.imageProcessingFailed = true;
+				os.alert({ type: 'error', title: item.name, text: i18n.ts.somethingHappened });
 			}
 		}
 
@@ -669,65 +679,39 @@ export function useUploader(options: {
 	}
 
 	async function preprocessForImage(item: UploaderItem): Promise<void> {
-		const imageBitmap = await window.createImageBitmap(item.file);
-
 		let preprocessedFile: Blob | File = item.file;
+		const compressionSettings = getCompressionSettings(item.compressionLevel);
+		const frame = item.imageFrameParams;
+		const maxSide = compressionSettings?.maxWidth ?? null;
 
-		const needsWatermark = item.watermarkLayers != null && IMAGE_EDITING_SUPPORTED_TYPES.includes(preprocessedFile.type) && $i.policies.watermarkAvailable;
-		if (needsWatermark && item.watermarkLayers != null) {
-			const canvas = window.document.createElement('canvas');
-			const WatermarkRenderer = await import('@/utility/watermark/WatermarkRenderer.js').then(x => x.WatermarkRenderer);
-			const renderer = new WatermarkRenderer({
-				canvas: canvas,
-				renderWidth: imageBitmap.width,
-				renderHeight: imageBitmap.height,
-				image: imageBitmap,
-			});
-
-			await renderer.render(item.watermarkLayers);
-
-			preprocessedFile = await new Promise<Blob>((resolve) => {
-				canvas.toBlob((blob) => {
-					if (blob == null) {
-						throw new Error('Failed to convert canvas to blob');
-					}
-					resolve(blob);
-					renderer.destroy();
-				}, 'image/png');
-			});
+		if (item.watermarkLayers != null && $i.policies.watermarkAvailable) {
+			const { WatermarkRenderer } = await import('@/utility/watermark/WatermarkRenderer.js');
+			const bitmap = await loadEditorImage(item.file, frame ? maxSide : null, frame);
+			preprocessedFile = await renderUploadImage(bitmap, item.watermarkLayers, (canvas, image) => new WatermarkRenderer({
+				canvas,
+				renderWidth: image.width,
+				renderHeight: image.height,
+				image,
+			}));
 		}
 
-		const needsImageFrame = item.imageFrameParams != null && IMAGE_EDITING_SUPPORTED_TYPES.includes(preprocessedFile.type);
-		if (needsImageFrame && item.imageFrameParams != null) {
-			const canvas = window.document.createElement('canvas');
+		if (frame != null) {
 			const ExifReader = await import('exifreader');
-			const exif = await ExifReader.load(await item.file.arrayBuffer());
-			const ImageFrameRenderer = await import('@/utility/image-frame-renderer/ImageFrameRenderer.js').then(x => x.ImageFrameRenderer);
-			const frameRenderer = new ImageFrameRenderer({
-				canvas: canvas,
-				image: await window.createImageBitmap(preprocessedFile),
+			const exif = ExifReader.load(await item.file.arrayBuffer());
+			const { ImageFrameRenderer } = await import('@/utility/image-frame-renderer/ImageFrameRenderer.js');
+			const bitmap = await loadEditorImage(preprocessedFile, maxSide, frame);
+			preprocessedFile = await renderUploadImage(bitmap, frame, (canvas, image) => new ImageFrameRenderer({
+				canvas,
+				image,
 				exif,
 				caption: item.caption ?? null,
 				filename: item.name,
-			});
-
-			await frameRenderer.render(item.imageFrameParams);
-
-			preprocessedFile = await new Promise<Blob>((resolve) => {
-				canvas.toBlob((blob) => {
-					if (blob == null) {
-						throw new Error('Failed to convert canvas to blob');
-					}
-					resolve(blob);
-					frameRenderer.destroy();
-				}, 'image/png');
-			});
+			}));
 		}
 
 		item.compressedSize = null;
 		item.suffix = '';
 
-		const compressionSettings = getCompressionSettings(item.compressionLevel);
 		const needsCompress = item.compressionLevel !== 0 && compressionSettings && IMAGE_EDITING_SUPPORTED_TYPES.includes(preprocessedFile.type) && !(await isAnimated(preprocessedFile));
 
 		if (needsCompress) {
@@ -751,8 +735,6 @@ export function useUploader(options: {
 				console.error('Failed to resize image', err);
 			}
 		}
-
-		imageBitmap.close();
 
 		updateItemObjectUrls(item, preprocessedFile);
 		item.preprocessedFile = markRaw(preprocessedFile);
@@ -844,7 +826,7 @@ export function useUploader(options: {
 		upload,
 		getMenu,
 		uploading: computed(() => items.value.some(item => item.uploading)),
-		readyForUpload: computed(() => items.value.length > 0 && items.value.some(item => item.uploaded == null) && !items.value.some(item => item.uploading || item.preprocessing)),
+		readyForUpload: computed(() => items.value.length > 0 && items.value.some(item => item.uploaded == null) && !items.value.some(item => item.uploading || item.preprocessing || item.imageProcessingFailed)),
 		allItemsUploaded: computed(() => items.value.every(item => item.uploaded != null)),
 		events,
 	};

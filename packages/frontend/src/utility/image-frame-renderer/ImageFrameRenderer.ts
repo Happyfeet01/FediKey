@@ -8,6 +8,7 @@ import ExifReader from 'exifreader';
 import { FN_frame } from './frame.js';
 import { ImageCompositor } from '@/lib/ImageCompositor.js';
 import { qrOptions, qrcodeImageBitmap } from '@/utility/qr-code.js';
+import { fitImage, PREVIEW_MAX_SIDE } from '@/utility/upload-image.js';
 import { ensureSignin } from '@/i.js';
 
 const $i = ensureSignin();
@@ -40,11 +41,10 @@ export type ImageFramePreset = {
 
 export class ImageFrameRenderer {
 	private compositor: ImageCompositor<{ frame: typeof FN_frame }>;
-	private image: HTMLImageElement | ImageBitmap;
+	private imageSize: { width: number; height: number };
 	private exif: ExifReader.Tags | null;
 	private caption: string | null = null;
 	private filename: string | null = null;
-	private renderAsPreview = false;
 
 	constructor(options: {
 		canvas: HTMLCanvasElement,
@@ -54,11 +54,10 @@ export class ImageFrameRenderer {
 		caption: string | null,
 		renderAsPreview?: boolean,
 	}) {
-		this.image = options.image;
+		this.imageSize = fitImage(options.image.width, options.image.height, options.renderAsPreview ? PREVIEW_MAX_SIDE : null);
 		this.exif = options.exif;
 		this.caption = options.caption ?? null;
 		this.filename = options.filename ?? null;
-		this.renderAsPreview = options.renderAsPreview ?? false;
 
 		this.compositor = new ImageCompositor({
 			canvas: options.canvas,
@@ -68,7 +67,7 @@ export class ImageFrameRenderer {
 			functions: { frame: FN_frame },
 		});
 
-		this.compositor.registerTexture('image', this.image);
+		this.compositor.registerTexture('image', options.image);
 	}
 
 	private interpolateTemplateText(text: string) {
@@ -184,24 +183,13 @@ export class ImageFrameRenderer {
 			}
 		}
 
-		return labelCanvasCtx.getImageData(0, 0, labelCanvasCtx.canvas.width, labelCanvasCtx.canvas.height); ;
+		const pixels = labelCanvasCtx.getImageData(0, 0, labelCanvasCtx.canvas.width, labelCanvasCtx.canvas.height);
+		labelCanvasCtx.canvas.width = labelCanvasCtx.canvas.height = 0;
+		return pixels;
 	}
 
 	public async render(params: ImageFrameParams): Promise<void> {
-		let imageAreaW = this.image.width;
-		let imageAreaH = this.image.height;
-
-		if (this.renderAsPreview) {
-			const MAX_W = 1000;
-			const MAX_H = 1000;
-
-			if (imageAreaW > MAX_W || imageAreaH > MAX_H) {
-				const scale = Math.min(MAX_W / imageAreaW, MAX_H / imageAreaH);
-				imageAreaW = Math.floor(imageAreaW * scale);
-				imageAreaH = Math.floor(imageAreaH * scale);
-			}
-		}
-
+		const { width: imageAreaW, height: imageAreaH } = this.imageSize;
 		const paddingLeft = Math.floor(imageAreaH * params.borderThickness);
 		const paddingRight = Math.floor(imageAreaH * params.borderThickness);
 		const paddingTop = params.labelTop.enabled ? Math.floor(imageAreaH * params.labelTop.padding) : Math.floor(imageAreaH * params.borderThickness);

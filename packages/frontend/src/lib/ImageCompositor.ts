@@ -32,8 +32,6 @@ export function defineImageCompositorFunction<PS extends ImageCompositorFunction
 	return fn;
 }
 
-// TODO: per layer cache
-
 export class ImageCompositor<FNS extends Record<string, ImageCompositorFunction<any>>> {
 	private gl: WebGL2RenderingContext;
 	private canvas: HTMLCanvasElement | null = null;
@@ -41,8 +39,7 @@ export class ImageCompositor<FNS extends Record<string, ImageCompositorFunction<
 	private renderHeight: number;
 	private baseTexture: WebGLTexture;
 	private shaderCache: Map<string, WebGLProgram> = new Map();
-	private perLayerResultTextures: Map<string, WebGLTexture> = new Map();
-	private perLayerResultFrameBuffers: Map<string, WebGLFramebuffer> = new Map();
+	private targets: { texture: WebGLTexture; framebuffer: WebGLFramebuffer }[] = [];
 	private nopProgram: WebGLProgram;
 	private registeredTextures: Map<string, { texture: WebGLTexture; width: number; height: number; }> = new Map();
 	private registeredFunctions: Map<string, ImageCompositorFunction & { id: string; uniforms: string[] }> = new Map();
@@ -181,8 +178,13 @@ export class ImageCompositor<FNS extends Record<string, ImageCompositorFunction<
 	public render(layers: (ImageCompositorLayer<FNS>)[]) {
 		const gl = this.gl;
 
+		if (gl.isContextLost() || gl.drawingBufferWidth !== this.renderWidth || gl.drawingBufferHeight !== this.renderHeight) {
+			throw new Error('Image drawing buffer unavailable');
+		}
+
 		// 入力をそのまま出力
 		if (layers.length === 0) {
+			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 			gl.activeTexture(gl.TEXTURE0);
 			gl.bindTexture(gl.TEXTURE_2D, this.baseTexture);
 
@@ -193,36 +195,50 @@ export class ImageCompositor<FNS extends Record<string, ImageCompositorFunction<
 			return;
 		}
 
-		let preTexture = this.baseTexture;
+		let input = this.baseTexture;
 
-		for (const layer of layers) {
-			const isLast = layer === layers.at(-1);
-
-			const cachedResultTexture = this.perLayerResultTextures.get(layer.id);
-			const resultTexture = cachedResultTexture ?? createTexture(gl);
-			if (cachedResultTexture == null) {
-				this.perLayerResultTextures.set(layer.id, resultTexture);
-			}
-			gl.bindTexture(gl.TEXTURE_2D, resultTexture);
-			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.renderWidth, this.renderHeight, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-			gl.bindTexture(gl.TEXTURE_2D, null);
-
-			if (isLast) {
-				gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-			} else {
-				const cachedResultFrameBuffer = this.perLayerResultFrameBuffers.get(layer.id);
-				const resultFrameBuffer = cachedResultFrameBuffer ?? gl.createFramebuffer();
-				if (cachedResultFrameBuffer == null) {
-					this.perLayerResultFrameBuffers.set(layer.id, resultFrameBuffer);
-				}
-				gl.bindFramebuffer(gl.FRAMEBUFFER, resultFrameBuffer);
-				gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, resultTexture, 0);
-			}
-
-			this.renderLayer(layer as ImageCompositorLayer, preTexture, isLast);
-
-			preTexture = resultTexture;
+		// Each pass only samples its immediate predecessor. Alternate between two
+		// targets, and draw the final pass straight to the canvas.
+		for (const [index, layer] of layers.entries()) {
+			const isLast = index === layers.length - 1;
+			const target = isLast ? null : this.getTarget(index % 2);
+			gl.bindFramebuffer(gl.FRAMEBUFFER, target?.framebuffer ?? null);
+			this.renderLayer(layer as ImageCompositorLayer, input, isLast);
+			if (target) input = target.texture;
 		}
+	}
+
+	private getTarget(index: number) {
+		const cached = this.targets[index];
+		if (cached) return cached;
+
+		const gl = this.gl;
+		const framebuffer = gl.createFramebuffer();
+		if (!framebuffer) throw new Error('Failed to create image framebuffer');
+		gl.activeTexture(gl.TEXTURE0);
+		const texture = createTexture(gl);
+		gl.bindTexture(gl.TEXTURE_2D, texture);
+		gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.renderWidth, this.renderHeight, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+		gl.bindTexture(gl.TEXTURE_2D, null);
+		gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+		gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+		if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+			gl.deleteFramebuffer(framebuffer);
+			gl.deleteTexture(texture);
+			throw new Error('Incomplete image framebuffer');
+		}
+		const target = { texture, framebuffer };
+		this.targets[index] = target;
+		return target;
+	}
+
+	private releaseTargets() {
+		for (const { texture, framebuffer } of this.targets) {
+			this.gl.deleteFramebuffer(framebuffer);
+			this.gl.deleteTexture(texture);
+		}
+		this.targets = [];
 	}
 
 	public registerTexture(key: string, image: ImageData | ImageBitmap | HTMLImageElement | HTMLCanvasElement) {
@@ -268,6 +284,7 @@ export class ImageCompositor<FNS extends Record<string, ImageCompositorFunction<
 	public changeResolution(width: number, height: number) {
 		if (this.renderWidth === width && this.renderHeight === height) return;
 
+		this.releaseTargets();
 		this.renderWidth = width;
 		this.renderHeight = height;
 		if (this.canvas) {
@@ -288,15 +305,7 @@ export class ImageCompositor<FNS extends Record<string, ImageCompositorFunction<
 		}
 		this.shaderCache.clear();
 
-		for (const texture of this.perLayerResultTextures.values()) {
-			this.gl.deleteTexture(texture);
-		}
-		this.perLayerResultTextures.clear();
-
-		for (const framebuffer of this.perLayerResultFrameBuffers.values()) {
-			this.gl.deleteFramebuffer(framebuffer);
-		}
-		this.perLayerResultFrameBuffers.clear();
+		this.releaseTargets();
 
 		for (const texture of this.registeredTextures.values()) {
 			this.gl.deleteTexture(texture.texture);
